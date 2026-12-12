@@ -307,6 +307,97 @@ namespace HotReload.Payload
         }
 
         /// <summary>文件是否还被占着（用独占方式打开试一下）。</summary>
+        public sealed class GuidEntry
+        {
+            public string Guid;
+            public string Path;
+            public string File;
+        }
+
+        /// <summary>
+        /// 所有已知 guid（带包路径 / 文件名），给界面的 guid 搜索用。
+        /// 旧版 Sideloader 没有 Zipmods 表，guid 与路径的对应关系在 ZipArchives（guid -> 包路径）里。
+        /// 两张表各只扫一遍：以前给每个 manifest guid 都扫一遍 ZipArchives，
+        /// 几千个包就是上千万次比较，点一下搜索能把主线程卡死。
+        /// </summary>
+        public static List<GuidEntry> ListGuids()
+        {
+            var list = new List<GuidEntry>();
+            if (!Available) return list;
+
+            var byGuid = new Dictionary<string, GuidEntry>(StringComparer.OrdinalIgnoreCase);
+
+            // 1) ZipArchives：guid -> 包路径
+            try
+            {
+                var map = _zipArchivesField == null ? null : _zipArchivesField.GetValue(null) as IDictionary;
+                if (map != null)
+                {
+                    foreach (DictionaryEntry e in map)
+                    {
+                        var k = e.Key as string;
+                        var v = e.Value as string;
+                        if (string.IsNullOrEmpty(k) || string.IsNullOrEmpty(v)) continue;
+
+                        // 两侧都像路径，说明这张表不是 guid 索引，跳过
+                        if (LooksLikePath(k) && LooksLikePath(v)) continue;
+
+                        var guid = LooksLikePath(k) ? v : k;
+                        var path = LooksLikePath(k) ? k : v;
+                        if (LooksLikePath(guid) || byGuid.ContainsKey(guid)) continue;
+
+                        byGuid[guid] = new GuidEntry { Guid = guid, Path = path, File = SafeFileName(path) };
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            // 2) Manifests：纯表格 mod（没有 bundle）也能搜到
+            try
+            {
+                var manifests = _manifestsField == null ? null : _manifestsField.GetValue(null) as IDictionary;
+                if (manifests != null)
+                {
+                    foreach (DictionaryEntry e in manifests)
+                    {
+                        var guid = e.Key as string;
+                        if (string.IsNullOrEmpty(guid) || byGuid.ContainsKey(guid)) continue;
+
+                        byGuid[guid] = new GuidEntry { Guid = guid, Path = null, File = "" };
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            foreach (var pair in byGuid) list.Add(pair.Value);
+
+            list.Sort(delegate (GuidEntry a, GuidEntry b)
+            {
+                return string.Compare(a.Guid, b.Guid, StringComparison.OrdinalIgnoreCase);
+            });
+
+            return list;
+        }
+
+        static bool LooksLikePath(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            return text.IndexOf('\\') >= 0 || text.IndexOf('/') >= 0
+                || text.EndsWith(".zipmod", StringComparison.OrdinalIgnoreCase)
+                || text.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+        }
+
+        static string SafeFileName(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return "";
+            try { return Path.GetFileName(path); }
+            catch (Exception) { return ""; }
+        }
+
         public static bool IsFileLocked(string path)
         {
             try

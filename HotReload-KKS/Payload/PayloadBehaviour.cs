@@ -6,6 +6,7 @@
 // it under the terms of the GNU General Public License version 3 as
 // published by the Free Software Foundation. See LICENSE for details.
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace HotReload.Payload
@@ -34,7 +35,7 @@ namespace HotReload.Payload
         Vector2 _scroll;
         int _lastLogCount;
 
-        // 0 = 主界面，1 = 快捷键设置
+        // 0 = 主界面，1 = 快捷键设置，2 = guid 搜索
         int _page;
         bool _capturing;
         HotkeyAction _captureTarget;
@@ -46,8 +47,23 @@ namespace HotReload.Payload
         // 「设置」页点了接口开关，留到 Update 里启停（-1 无，0 关，1 开）
         int _apiToggle = -1;
 
+        // guid 搜索页
+        const string SearchFocusName = "HotReload.SearchField";
+        const int SearchLimit = 300;      // 单次搜索最多收 300 条，靠分页翻
+        const int SearchPageSize = 20;    // 一页画 20 行，别让一帧塞几百个控件
+        string _searchText = "";
+        Vector2 _searchScroll;
+        List<SideloaderBridge.GuidEntry> _searchAll;
+        List<SideloaderBridge.GuidEntry> _searchHits;
+        bool _searchTruncated;
+        int _searchPage;
+        bool _focusSearch;                // 进搜索页时把光标丢进输入框
+
+        // 换页也放到 Update 里做，避免在 OnGUI 中途改结构（Layout 与 Repaint 对不上）
+        int _pageWant = -1;
+
         GUIStyle _windowStyle, _titleStyle, _labelStyle, _hintStyle, _boxStyle, _smallStyle, _buttonStyle, _fieldStyle,
-            _toggleStyle;
+            _toggleStyle, _resultStyle;
         Texture2D _texWindow, _texBox, _texButton, _texButtonHover, _texButtonActive, _texField;
 
         void Awake()
@@ -67,6 +83,18 @@ namespace HotReload.Payload
                 bool apiOn = _apiToggle == 1;
                 _apiToggle = -1;
                 ApiServer.SetEnabled(apiOn);
+            }
+
+            // 换页请求（点「搜」/「返回」/ 选中某个 guid）在主线程这里生效
+            if (_pageWant >= 0)
+            {
+                _page = _pageWant;
+                _pageWant = -1;
+                if (_page == 2)
+                {
+                    RefreshSearch();
+                    _focusSearch = true;
+                }
             }
 
             // Sideloader 可能比本插件晚加载，这里持续重试桥接
@@ -194,7 +222,7 @@ namespace HotReload.Payload
         {
             // ---------- 标题栏 ----------
             var titleRect = new Rect(1f, 1f, _rect.width - 2f, TitleHeight);
-            GUI.Label(titleRect, "HotReload  热重载  <size=10><color=#9aa0a6>v1.3.0 by Qes001</color></size>", _titleStyle);
+            GUI.Label(titleRect, "HotReload  热重载  <size=10><color=#9aa0a6>v1.4.0 by Qes001</color></size>", _titleStyle);
 
             if (GUI.Button(new Rect(_rect.width - 50f, 4f, 20f, 18f), _collapsed ? "+" : "-", _smallStyle))
             {
@@ -236,6 +264,14 @@ namespace HotReload.Payload
                     GUILayout.EndScrollView();
                     GUILayout.EndVertical();
                 }
+                else if (_page == 2)
+                {
+                    GUILayout.BeginVertical(_boxStyle, GUILayout.ExpandHeight(true));
+                    _searchScroll = GUILayout.BeginScrollView(_searchScroll);
+                    DrawGuidSearch();
+                    GUILayout.EndScrollView();
+                    GUILayout.EndVertical();
+                }
                 else
                 {
                     // 日志区
@@ -253,6 +289,12 @@ namespace HotReload.Payload
                     GUILayout.Label("内容包", _hintStyle, GUILayout.Width(56f));
                     _guidText = GUILayout.TextField(_guidText == null ? "" : _guidText, _fieldStyle,
                         GUILayout.Height(22f), GUILayout.ExpandWidth(true));
+                    if (GUILayout.Button("搜", _buttonStyle, GUILayout.Width(32f), GUILayout.Height(22f)))
+                    {
+                        _capturing = false;
+                        _searchText = "";
+                        _pageWant = 2;
+                    }
                     GUILayout.EndHorizontal();
 
                     // 选项：默认只重载 unity3d
@@ -270,11 +312,11 @@ namespace HotReload.Payload
                 GUILayout.Label("操作", _hintStyle, GUILayout.Width(56f));
                 GUILayout.FlexibleSpace();
 
-                if (_page == 1)
+                if (_page != 0)
                 {
                     if (GUILayout.Button("返回", _buttonStyle, GUILayout.Width(56f), GUILayout.Height(26f)))
                     {
-                        _page = 0;
+                        _pageWant = 0;
                         _capturing = false;
                     }
                 }
@@ -295,7 +337,7 @@ namespace HotReload.Payload
                         ContentHotReload.ExportLog();
                     if (GUILayout.Button("设置", _buttonStyle, GUILayout.Width(56f), GUILayout.Height(26f)))
                     {
-                        _page = 1;
+                        _pageWant = 1;
                         _capturing = false;
                     }
                 }
@@ -311,6 +353,199 @@ namespace HotReload.Payload
                 _lastLogCount = ContentHotReload.LogCount;
                 _scroll.y = float.MaxValue;
             }
+        }
+
+        // ---------------------------------------------------------------- guid 搜索
+
+        void RefreshSearch()
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            _searchAll = SideloaderBridge.ListGuids();
+            watch.Stop();
+
+            _searchHits = null;
+            _searchPage = 0;
+            _searchTruncated = false;
+
+            // 索引慢的话在日志里说一声，方便确认是不是包太多
+            if (watch.ElapsedMilliseconds >= 200)
+            {
+                ContentHotReload.Say("guid 索引较慢: " + _searchAll.Count + " 个 / "
+                    + watch.ElapsedMilliseconds + " ms");
+            }
+        }
+
+        /// <summary>只在点「搜索」时跑一次，不跟着输入框逐字过滤。</summary>
+        void RunSearch()
+        {
+            if (_searchAll == null) _searchAll = SideloaderBridge.ListGuids();
+
+            var hits = new List<SideloaderBridge.GuidEntry>();
+            var rest = new List<SideloaderBridge.GuidEntry>();
+            _searchTruncated = false;
+
+            var q = _searchText == null ? "" : _searchText.Trim();
+
+            for (int i = 0; i < _searchAll.Count; i++)
+            {
+                var entry = _searchAll[i];
+                if (!Matches(entry, q)) continue;
+
+                // 前缀命中的排前面，其余按 guid 顺序跟在后面
+                if (IsPrefix(entry, q)) hits.Add(entry);
+                else rest.Add(entry);
+            }
+
+            if (hits.Count + rest.Count > SearchLimit)
+            {
+                _searchTruncated = true;
+                int room = SearchLimit - hits.Count;
+                if (room > 0) hits.AddRange(rest.GetRange(0, room));
+            }
+            else
+            {
+                hits.AddRange(rest);
+            }
+
+            _searchHits = hits;
+            _searchPage = 0;
+            _searchScroll = Vector2.zero;
+        }
+
+        static bool Matches(SideloaderBridge.GuidEntry entry, string q)
+        {
+            if (q.Length == 0) return true;
+            if (!string.IsNullOrEmpty(entry.Guid) && entry.Guid.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return !string.IsNullOrEmpty(entry.File) && entry.File.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        static bool IsPrefix(SideloaderBridge.GuidEntry entry, string q)
+        {
+            if (q.Length == 0) return true;
+            if (!string.IsNullOrEmpty(entry.Guid) && entry.Guid.StartsWith(q, StringComparison.OrdinalIgnoreCase)) return true;
+            return !string.IsNullOrEmpty(entry.File) && entry.File.StartsWith(q, StringComparison.OrdinalIgnoreCase);
+        }
+
+        void DrawGuidSearch()
+        {
+            GUILayout.Label("输入 guid 或 zipmod 文件名的一部分，点「搜索」列出匹配项，点结果就直接填进「内容包」。", _labelStyle);
+            GUILayout.Space(4f);
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("关键字", _hintStyle, GUILayout.Width(56f));
+
+            // 输入时只记下来，不逐字过滤（包多的时候会卡）
+            GUI.SetNextControlName(SearchFocusName);
+            _searchText = GUILayout.TextField(_searchText == null ? "" : _searchText, _fieldStyle,
+                GUILayout.Height(22f), GUILayout.ExpandWidth(true));
+
+            if (_focusSearch)
+            {
+                GUI.FocusControl(SearchFocusName);
+                _focusSearch = false;
+            }
+
+            if (GUILayout.Button("搜索", _buttonStyle, GUILayout.Width(48f), GUILayout.Height(22f)))
+                RunSearch();
+
+            if (GUILayout.Button("刷新", _buttonStyle, GUILayout.Width(44f), GUILayout.Height(22f)))
+                RefreshSearch();
+
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+
+            if (_searchAll == null || _searchAll.Count == 0)
+            {
+                GUILayout.Label("还没有 guid 索引：Sideloader 就绪后点「刷新」；或者回主界面点一次「检索」。", _labelStyle);
+                return;
+            }
+
+            if (_searchHits == null)
+            {
+                GUILayout.Label("共 " + _searchAll.Count + " 个包。输入关键字后点「搜索」（留空会列出全部）。", _labelStyle);
+                return;
+            }
+
+            int total = _searchHits.Count;
+            int pages = total == 0 ? 1 : (total + SearchPageSize - 1) / SearchPageSize;
+
+            if (_searchPage >= pages) _searchPage = pages - 1;
+            if (_searchPage < 0) _searchPage = 0;
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("共 " + _searchAll.Count + " 个包，匹配 " + total
+                + (_searchTruncated ? "（只列前 " + SearchLimit + " 条，多打几个字缩小范围）" : ""),
+                _hintStyle, GUILayout.ExpandWidth(true));
+
+            GUI.enabled = _searchPage > 0;
+            if (GUILayout.Button("上一页", _smallStyle, GUILayout.Width(48f), GUILayout.Height(20f)))
+            {
+                _searchPage--;
+                _searchScroll = Vector2.zero;
+            }
+
+            GUI.enabled = _searchPage < pages - 1;
+            if (GUILayout.Button("下一页", _smallStyle, GUILayout.Width(48f), GUILayout.Height(20f)))
+            {
+                _searchPage++;
+                _searchScroll = Vector2.zero;
+            }
+            GUI.enabled = true;
+
+            GUILayout.Label((_searchPage + 1) + "/" + pages, _hintStyle, GUILayout.Width(40f));
+            GUILayout.EndHorizontal();
+
+            if (total == 0)
+            {
+                GUILayout.Label("没有匹配项，换个关键字试试。", _labelStyle);
+                return;
+            }
+
+            GUILayout.Space(2f);
+
+            // 一页只画 20 行：既省 GUI 开销，也避开 XUnity 之类逐文本处理带来的卡顿
+            int start = _searchPage * SearchPageSize;
+            int end = Math.Min(start + SearchPageSize, total);
+
+            for (int i = start; i < end; i++)
+            {
+                var entry = _searchHits[i];
+                bool picked = ContainsGuid(_guidText, entry.Guid);
+
+                var text = (picked ? "[已选] " : "") + entry.Guid;
+                if (!string.IsNullOrEmpty(entry.File))
+                    text += "  <size=10><color=#9aa0a6>" + entry.File + "</color></size>";
+
+                if (GUILayout.Button(text, _resultStyle, GUILayout.Height(22f)))
+                {
+                    PickGuid(entry.Guid);
+                    return;
+                }
+            }
+        }
+
+        void PickGuid(string guid)
+        {
+            var text = _guidText == null ? "" : _guidText.Trim();
+
+            if (text.Length == 0) _guidText = guid;
+            else if (!ContainsGuid(text, guid)) _guidText = text + " " + guid;
+
+            _pageWant = 0;
+        }
+
+        static bool ContainsGuid(string text, string guid)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+
+            var parts = text.Split(new[] { ',', '，', ';', '；', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (string.Equals(parts[i], guid, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+
+            return false;
         }
 
         void DrawSettings()
@@ -467,6 +702,20 @@ namespace HotReload.Payload
             _buttonStyle.alignment = TextAnchor.MiddleCenter;
             _buttonStyle.fontSize = 12;
             _buttonStyle.border = new RectOffset(1, 1, 1, 1);
+
+            // guid 搜索结果行：左对齐 + 富文本（guid 后面跟灰色文件名）
+            _resultStyle = new GUIStyle(GUI.skin.button);
+            _resultStyle.normal.background = _texButton;
+            _resultStyle.hover.background = _texButtonHover;
+            _resultStyle.active.background = _texButtonActive;
+            _resultStyle.normal.textColor = new Color(0.90f, 0.91f, 0.93f, 1f);
+            _resultStyle.hover.textColor = Color.white;
+            _resultStyle.active.textColor = Color.white;
+            _resultStyle.alignment = TextAnchor.MiddleLeft;
+            _resultStyle.richText = true;
+            _resultStyle.fontSize = 12;
+            _resultStyle.padding = new RectOffset(8, 8, 0, 0);
+            _resultStyle.border = new RectOffset(1, 1, 1, 1);
 
             _fieldStyle = new GUIStyle(GUI.skin.textField);
             _fieldStyle.normal.background = _texField;

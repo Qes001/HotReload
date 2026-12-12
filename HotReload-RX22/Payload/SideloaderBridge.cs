@@ -1878,6 +1878,126 @@ namespace HotReload.Payload
             return null;
         }
 
+        public sealed class GuidEntry
+        {
+            public string Guid;
+            public string Path;
+            public string File;
+        }
+
+        /// <summary>
+        /// 所有已知 guid（带 zipmod 文件名），给界面的 guid 搜索用。
+        /// 数据源按可靠性排序：Zipmods（信息对象里有 Manifest 和 FileName）→ Manifests（纯表格 mod）
+        /// → ZipArchives（兜底）。每张表只遍历一次：以前给每个 manifest guid 都扫一遍 ZipArchives，
+        /// 几千个包就是上十亿次比较，点一下搜索能把主线程卡死。
+        /// </summary>
+        public static List<GuidEntry> ListGuids()
+        {
+            var list = new List<GuidEntry>();
+            if (!Available) return list;
+
+            var byGuid = new Dictionary<string, GuidEntry>(StringComparer.OrdinalIgnoreCase);
+
+            // 1) Zipmods：键是 FileName，value 里带 Manifest（guid）与 FileName
+            try
+            {
+                var zipmods = _zipmodsField == null ? null : _zipmodsField.GetValue(null) as IDictionary;
+                if (zipmods != null)
+                {
+                    foreach (DictionaryEntry e in zipmods)
+                    {
+                        var info = e.Value;
+                        if (info == null) continue;
+
+                        var manifest = _zipmodManifestField == null ? null : _zipmodManifestField.GetValue(info);
+                        var guid = GetGuid(manifest);
+                        if (string.IsNullOrEmpty(guid) || byGuid.ContainsKey(guid)) continue;
+
+                        var name = _zipmodFileNameField == null ? null : _zipmodFileNameField.GetValue(info) as string;
+                        if (string.IsNullOrEmpty(name)) name = e.Key as string;
+
+                        byGuid[guid] = new GuidEntry { Guid = guid, Path = name, File = SafeFileName(name) };
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            // 2) Manifests：没有 zipmod 信息对象的（纯表格 mod）也能搜到
+            try
+            {
+                var manifests = _manifestsField == null ? null : _manifestsField.GetValue(null) as IDictionary;
+                if (manifests != null)
+                {
+                    foreach (DictionaryEntry e in manifests)
+                    {
+                        var guid = e.Key as string;
+                        if (string.IsNullOrEmpty(guid) || byGuid.ContainsKey(guid)) continue;
+
+                        byGuid[guid] = new GuidEntry { Guid = guid, Path = null, File = "" };
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            // 3) ZipArchives 兜底：只有前面两张表都空着时才扫（它的键不一定是 guid）
+            if (byGuid.Count == 0)
+            {
+                try
+                {
+                    var map = _zipArchivesField == null ? null : _zipArchivesField.GetValue(null) as IDictionary;
+                    if (map != null)
+                    {
+                        foreach (DictionaryEntry e in map)
+                        {
+                            var k = e.Key as string;
+                            var v = e.Value as string;
+                            if (string.IsNullOrEmpty(k) || string.IsNullOrEmpty(v)) continue;
+
+                            // 两侧都像路径，说明这张表是「archive 名 -> zipmod」，没有 guid 可用
+                            if (LooksLikePath(k) && LooksLikePath(v)) continue;
+
+                            var guid = LooksLikePath(k) ? v : k;
+                            var path = LooksLikePath(k) ? k : v;
+                            if (LooksLikePath(guid) || byGuid.ContainsKey(guid)) continue;
+
+                            byGuid[guid] = new GuidEntry { Guid = guid, Path = path, File = SafeFileName(path) };
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            foreach (var pair in byGuid) list.Add(pair.Value);
+
+            list.Sort(delegate (GuidEntry a, GuidEntry b)
+            {
+                return string.Compare(a.Guid, b.Guid, StringComparison.OrdinalIgnoreCase);
+            });
+
+            return list;
+        }
+
+        static bool LooksLikePath(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            return text.IndexOf('\\') >= 0 || text.IndexOf('/') >= 0
+                || text.EndsWith(".zipmod", StringComparison.OrdinalIgnoreCase)
+                || text.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+        }
+
+        static string SafeFileName(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return "";
+            try { return Path.GetFileName(path); }
+            catch (Exception) { return ""; }
+        }
+
         /// <summary>文件是否还被占着（用独占方式打开试一下）。</summary>
         public static bool IsFileLocked(string path)
         {
