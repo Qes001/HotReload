@@ -24,6 +24,11 @@ namespace HotReload.Payload
         const float TitleHeight = 26f;
         const float Pad = 8f;
 
+        // 英文标签比中文长，列宽/按钮宽按当前语言给，避免折行和挤在一起
+        static float RowLabelW { get { return Lang.English ? 88f : 56f; } }
+        static float ActionBtnW { get { return Lang.English ? 54f : 56f; } }
+        static float HotkeyNameW { get { return Lang.English ? 128f : 84f; } }
+
         static Font _font;
 
         Rect _rect = new Rect(90f, 60f, WindowWidth, WindowHeight);
@@ -65,6 +70,18 @@ namespace HotReload.Payload
         GUIStyle _windowStyle, _titleStyle, _labelStyle, _hintStyle, _boxStyle, _smallStyle, _buttonStyle, _fieldStyle,
             _toggleStyle, _resultStyle;
         Texture2D _texWindow, _texBox, _texButton, _texButtonHover, _texButtonActive, _texField;
+
+        // 所有 GUILayout 文案都过一遍语言表；日志另走片段翻译。
+        // Lang.Gui 加 \u180e 前缀，让 XUnity.AutoTranslator 别把英文再翻回中文。
+        static void L(string text, GUIStyle style, params GUILayoutOption[] options)
+        {
+            GUILayout.Label(Lang.Gui(Lang.T(text)), style, options);
+        }
+
+        static bool B(string text, GUIStyle style, params GUILayoutOption[] options)
+        {
+            return GUILayout.Button(Lang.Gui(Lang.T(text)), style, options);
+        }
 
         void Awake()
         {
@@ -190,7 +207,7 @@ namespace HotReload.Payload
                 if (!_guiErrorReported)
                 {
                     _guiErrorReported = true;
-                    ContentHotReload.SayErr("界面异常: " + e);
+                    ContentHotReload.SayErr(Lang.T("界面异常: ") + e);
                 }
             }
             finally
@@ -222,7 +239,12 @@ namespace HotReload.Payload
         {
             // ---------- 标题栏 ----------
             var titleRect = new Rect(1f, 1f, _rect.width - 2f, TitleHeight);
-            GUI.Label(titleRect, "HotReload  热重载  <size=10><color=#9aa0a6>v1.4.0 by Qes001</color></size>", _titleStyle);
+            var dragRect = new Rect(28f, 1f, _rect.width - 80f, TitleHeight);
+            GUI.Label(dragRect, Lang.Gui(Lang.T("HotReload  热重载  <size=10><color=#9aa0a6>v1.5.0 by Qes001</color></size>")), _titleStyle);
+
+            // 左上角语言按钮：中 / EN 互切，选择写进 lang.txt
+            if (GUI.Button(new Rect(4f, 4f, 22f, 18f), Lang.ButtonText, _smallStyle))
+                Lang.Toggle();
 
             if (GUI.Button(new Rect(_rect.width - 50f, 4f, 20f, 18f), _collapsed ? "+" : "-", _smallStyle))
             {
@@ -239,15 +261,15 @@ namespace HotReload.Payload
                 return;
             }
 
-            // 只允许拖标题栏，避免拖窗口时把模型一起拖了
+            // 只允许拖标题栏文字区，避免拖窗口时把模型一起拖了，也避开两侧按钮
             var e = Event.current;
-            if (e.type == EventType.MouseDown && titleRect.Contains(e.mousePosition)) _dragging = true;
+            if (e.type == EventType.MouseDown && dragRect.Contains(e.mousePosition)) _dragging = true;
             else if (e.type == EventType.MouseUp) _dragging = false;
             InputBlock.Dragging = _dragging;
 
             if (!_collapsed)
             {
-                GUI.DragWindow(titleRect);
+                GUI.DragWindow(dragRect);
 
                 // ---------- 主体 ----------
                 float bodyTop = TitleHeight + Pad;
@@ -279,17 +301,17 @@ namespace HotReload.Payload
                     _scroll = GUILayout.BeginScrollView(_scroll);
                     var logs = ContentHotReload.Logs;
                     for (int i = 0; i < logs.Count; i++)
-                        GUILayout.Label(logs[i], _labelStyle);
+                        L(Lang.Log(logs[i]), _labelStyle);
                     GUILayout.EndScrollView();
                     GUILayout.EndVertical();
 
                     // 内容包
                     GUILayout.Space(4f);
                     GUILayout.BeginHorizontal();
-                    GUILayout.Label("内容包", _hintStyle, GUILayout.Width(56f));
+                    L("内容包", _hintStyle, GUILayout.Width(RowLabelW));
                     _guidText = GUILayout.TextField(_guidText == null ? "" : _guidText, _fieldStyle,
                         GUILayout.Height(22f), GUILayout.ExpandWidth(true));
-                    if (GUILayout.Button("搜", _buttonStyle, GUILayout.Width(32f), GUILayout.Height(22f)))
+                    if (B("搜", _buttonStyle, GUILayout.Width(Lang.English ? 44f : 32f), GUILayout.Height(22f)))
                     {
                         _capturing = false;
                         _searchText = "";
@@ -300,21 +322,21 @@ namespace HotReload.Payload
                     // 选项：默认只重载 unity3d
                     GUILayout.Space(2f);
                     GUILayout.BeginHorizontal();
-                    GUILayout.Label("选项", _hintStyle, GUILayout.Width(56f));
+                    L("选项", _hintStyle, GUILayout.Width(RowLabelW));
                     ContentHotReload.SetReloadLists(GUILayout.Toggle(ContentHotReload.ReloadLists,
-                        " 表格/manifest", _toggleStyle, GUILayout.Height(20f)));
+                        Lang.Gui(Lang.T(" 表格/manifest")), _toggleStyle, GUILayout.Height(20f)));
                     GUILayout.EndHorizontal();
                 }
 
                 // 操作
                 GUILayout.Space(4f);
                 GUILayout.BeginHorizontal();
-                GUILayout.Label("操作", _hintStyle, GUILayout.Width(56f));
+                L("操作", _hintStyle, GUILayout.Width(RowLabelW));
                 GUILayout.FlexibleSpace();
 
                 if (_page != 0)
                 {
-                    if (GUILayout.Button("返回", _buttonStyle, GUILayout.Width(56f), GUILayout.Height(26f)))
+                    if (B("返回", _buttonStyle, GUILayout.Width(ActionBtnW), GUILayout.Height(26f)))
                     {
                         _pageWant = 0;
                         _capturing = false;
@@ -322,20 +344,20 @@ namespace HotReload.Payload
                 }
                 else
                 {
-                    if (GUILayout.Button("释放", _buttonStyle, GUILayout.Width(56f), GUILayout.Height(26f)))
+                    if (B("释放", _buttonStyle, GUILayout.Width(ActionBtnW), GUILayout.Height(26f)))
                         ContentHotReload.Release(_guidText);
-                    if (GUILayout.Button("重载", _buttonStyle, GUILayout.Width(56f), GUILayout.Height(26f)))
+                    if (B("重载", _buttonStyle, GUILayout.Width(ActionBtnW), GUILayout.Height(26f)))
                         ContentHotReload.Reload();
-                    if (GUILayout.Button("检索", _buttonStyle, GUILayout.Width(56f), GUILayout.Height(26f)))
+                    if (B("检索", _buttonStyle, GUILayout.Width(ActionBtnW), GUILayout.Height(26f)))
                         ContentHotReload.Rescan();
-                    if (GUILayout.Button("清空", _buttonStyle, GUILayout.Width(56f), GUILayout.Height(26f)))
+                    if (B("清空", _buttonStyle, GUILayout.Width(ActionBtnW), GUILayout.Height(26f)))
                     {
                         ContentHotReload.ClearLog();
                         _lastLogCount = 0;
                     }
-                    if (GUILayout.Button("导出", _buttonStyle, GUILayout.Width(56f), GUILayout.Height(26f)))
+                    if (B("导出", _buttonStyle, GUILayout.Width(ActionBtnW), GUILayout.Height(26f)))
                         ContentHotReload.ExportLog();
-                    if (GUILayout.Button("设置", _buttonStyle, GUILayout.Width(56f), GUILayout.Height(26f)))
+                    if (B("设置", _buttonStyle, GUILayout.Width(ActionBtnW), GUILayout.Height(26f)))
                     {
                         _pageWant = 1;
                         _capturing = false;
@@ -370,8 +392,8 @@ namespace HotReload.Payload
             // 索引慢的话在日志里说一声，方便确认是不是包太多
             if (watch.ElapsedMilliseconds >= 200)
             {
-                ContentHotReload.Say("guid 索引较慢: " + _searchAll.Count + " 个 / "
-                    + watch.ElapsedMilliseconds + " ms");
+                ContentHotReload.Say(Lang.F("guid 索引较慢: {0} 个 / {1} ms",
+                    _searchAll.Count, watch.ElapsedMilliseconds));
             }
         }
 
@@ -428,11 +450,11 @@ namespace HotReload.Payload
 
         void DrawGuidSearch()
         {
-            GUILayout.Label("输入 guid 或 zipmod 文件名的一部分，点「搜索」列出匹配项，点结果就直接填进「内容包」。", _labelStyle);
+            L("输入 guid 或 zipmod 文件名的一部分，点「搜索」列出匹配项，点结果就直接填进「内容包」。", _labelStyle);
             GUILayout.Space(4f);
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label("关键字", _hintStyle, GUILayout.Width(56f));
+            L("关键字", _hintStyle, GUILayout.Width(RowLabelW));
 
             // 输入时只记下来，不逐字过滤（包多的时候会卡）
             GUI.SetNextControlName(SearchFocusName);
@@ -445,10 +467,10 @@ namespace HotReload.Payload
                 _focusSearch = false;
             }
 
-            if (GUILayout.Button("搜索", _buttonStyle, GUILayout.Width(48f), GUILayout.Height(22f)))
+            if (B("搜索", _buttonStyle, GUILayout.Width(Lang.English ? 56f : 48f), GUILayout.Height(22f)))
                 RunSearch();
 
-            if (GUILayout.Button("刷新", _buttonStyle, GUILayout.Width(44f), GUILayout.Height(22f)))
+            if (B("刷新", _buttonStyle, GUILayout.Width(Lang.English ? 56f : 44f), GUILayout.Height(22f)))
                 RefreshSearch();
 
             GUILayout.EndHorizontal();
@@ -457,13 +479,13 @@ namespace HotReload.Payload
 
             if (_searchAll == null || _searchAll.Count == 0)
             {
-                GUILayout.Label("还没有 guid 索引：Sideloader 就绪后点「刷新」；或者回主界面点一次「检索」。", _labelStyle);
+                L("还没有 guid 索引：Sideloader 就绪后点「刷新」；或者回主界面点一次「检索」。", _labelStyle);
                 return;
             }
 
             if (_searchHits == null)
             {
-                GUILayout.Label("共 " + _searchAll.Count + " 个包。输入关键字后点「搜索」（留空会列出全部）。", _labelStyle);
+                L(Lang.F("共 {0} 个包。输入关键字后点「搜索」（留空会列出全部）。", _searchAll.Count), _labelStyle);
                 return;
             }
 
@@ -474,31 +496,31 @@ namespace HotReload.Payload
             if (_searchPage < 0) _searchPage = 0;
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label("共 " + _searchAll.Count + " 个包，匹配 " + total
-                + (_searchTruncated ? "（只列前 " + SearchLimit + " 条，多打几个字缩小范围）" : ""),
+            L(Lang.F("共 {0} 个包，匹配 {1}", _searchAll.Count, total)
+                + (_searchTruncated ? Lang.F("（只列前 {0} 条，多打几个字缩小范围）", SearchLimit) : ""),
                 _hintStyle, GUILayout.ExpandWidth(true));
 
             GUI.enabled = _searchPage > 0;
-            if (GUILayout.Button("上一页", _smallStyle, GUILayout.Width(48f), GUILayout.Height(20f)))
+            if (B("上一页", _smallStyle, GUILayout.Width(48f), GUILayout.Height(20f)))
             {
                 _searchPage--;
                 _searchScroll = Vector2.zero;
             }
 
             GUI.enabled = _searchPage < pages - 1;
-            if (GUILayout.Button("下一页", _smallStyle, GUILayout.Width(48f), GUILayout.Height(20f)))
+            if (B("下一页", _smallStyle, GUILayout.Width(48f), GUILayout.Height(20f)))
             {
                 _searchPage++;
                 _searchScroll = Vector2.zero;
             }
             GUI.enabled = true;
 
-            GUILayout.Label((_searchPage + 1) + "/" + pages, _hintStyle, GUILayout.Width(40f));
+            L((_searchPage + 1) + "/" + pages, _hintStyle, GUILayout.Width(40f));
             GUILayout.EndHorizontal();
 
             if (total == 0)
             {
-                GUILayout.Label("没有匹配项，换个关键字试试。", _labelStyle);
+                L("没有匹配项，换个关键字试试。", _labelStyle);
                 return;
             }
 
@@ -517,7 +539,7 @@ namespace HotReload.Payload
                 if (!string.IsNullOrEmpty(entry.File))
                     text += "  <size=10><color=#9aa0a6>" + entry.File + "</color></size>";
 
-                if (GUILayout.Button(text, _resultStyle, GUILayout.Height(22f)))
+                if (B(text, _resultStyle, GUILayout.Height(22f)))
                 {
                     PickGuid(entry.Guid);
                     return;
@@ -550,9 +572,9 @@ namespace HotReload.Payload
 
         void DrawSettings()
         {
-            GUILayout.Label("点「改键」后按想要的组合键（Esc 取消），「默认/清除」恢复初始状态。快捷键只在主界面、窗口打开时生效，本页内不响应。", _labelStyle);
+            L("点「改键」后按想要的组合键（Esc 取消），「默认/清除」恢复初始状态。快捷键只在主界面、窗口打开时生效，本页内不响应。", _labelStyle);
             GUILayout.Space(4f);
-            GUILayout.Label("开关窗口 / payload 重载 出厂就带默认键，其余默认不绑定，都可自行修改。", _labelStyle);
+            L("开关窗口 / payload 重载 出厂就带默认键，其余默认不绑定，都可自行修改。", _labelStyle);
             GUILayout.Space(6f);
 
             var actions = HotkeyConfig.All;
@@ -564,7 +586,7 @@ namespace HotReload.Payload
                 var def = HotkeyConfig.Default(action);
 
                 GUILayout.BeginHorizontal();
-                GUILayout.Label(HotkeyConfig.Name(action), _hintStyle, GUILayout.Width(84f));
+                L(HotkeyConfig.Name(action), _hintStyle, GUILayout.Width(HotkeyNameW));
 
                 string text;
                 if (capturingThis) text = "按下组合键…";
@@ -572,12 +594,12 @@ namespace HotReload.Payload
                 else text = "未设置";
 
                 if (!capturingThis && def.IsSet && hk.SameAs(def))
-                    text += "（默认）";
+                    text += Lang.T("（默认）");
 
-                GUILayout.Label(text, _labelStyle, GUILayout.ExpandWidth(true));
+                L(text, _labelStyle, GUILayout.ExpandWidth(true));
 
-                if (GUILayout.Button(capturingThis ? "取消" : "改键", _buttonStyle,
-                    GUILayout.Width(50f), GUILayout.Height(22f)))
+                if (B(capturingThis ? "取消" : "改键", _buttonStyle,
+                    GUILayout.Width(Lang.English ? 56f : 50f), GUILayout.Height(22f)))
                 {
                     if (capturingThis)
                     {
@@ -590,8 +612,8 @@ namespace HotReload.Payload
                     }
                 }
 
-                if (GUILayout.Button(def.IsSet ? "默认" : "清除", _buttonStyle,
-                    GUILayout.Width(50f), GUILayout.Height(22f)))
+                if (B(def.IsSet ? "默认" : "清除", _buttonStyle,
+                    GUILayout.Width(Lang.English ? 56f : 50f), GUILayout.Height(22f)))
                 {
                     HotkeyConfig.Reset(action);
                     if (capturingThis) _capturing = false;
@@ -601,25 +623,25 @@ namespace HotReload.Payload
             }
 
             GUILayout.Space(10f);
-            GUILayout.Label("HTTP 接口：给 Python 等外部脚本用，只监听 127.0.0.1，默认关闭。", _labelStyle);
+            L("HTTP 接口：给 Python 等外部脚本用，只监听 127.0.0.1，默认关闭。", _labelStyle);
             GUILayout.Space(2f);
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label("接口开关", _hintStyle, GUILayout.Width(84f));
+            L("接口开关", _hintStyle, GUILayout.Width(RowLabelW));
 
-            bool apiOn = GUILayout.Toggle(ApiServer.Enabled, " 开启", _toggleStyle, GUILayout.Height(20f));
+            bool apiOn = GUILayout.Toggle(ApiServer.Enabled, Lang.Gui(Lang.T(" 开启")), _toggleStyle, GUILayout.Height(20f));
             if (apiOn != ApiServer.Enabled) _apiToggle = apiOn ? 1 : 0;
 
             string apiState;
-            if (!ApiServer.Enabled) apiState = "已关闭";
-            else if (ApiServer.IsRunning) apiState = "运行中 · 端口 " + ApiServer.Port;
-            else apiState = "启动失败，端口可能被占用";
+            if (!ApiServer.Enabled) apiState = Lang.T("已关闭");
+            else if (ApiServer.IsRunning) apiState = Lang.F("运行中 · 端口 {0}", ApiServer.Port);
+            else apiState = Lang.T("启动失败，端口可能被占用");
 
-            GUILayout.Label(apiState, _labelStyle, GUILayout.ExpandWidth(true));
+            L(apiState, _labelStyle, GUILayout.ExpandWidth(true));
             GUILayout.EndHorizontal();
 
             GUILayout.Space(8f);
-            GUILayout.Label("配置写在 BepInEx/hotreload/hotkeys.txt 与 api.txt，删掉即恢复初始状态。", _labelStyle);
+            L("配置写在 BepInEx/hotreload/hotkeys.txt 与 api.txt，删掉即恢复初始状态。", _labelStyle);
         }
 
         void EnsureStyle()
@@ -672,6 +694,7 @@ namespace HotReload.Payload
             _hintStyle = new GUIStyle(GUI.skin.label);
             _hintStyle.normal.textColor = new Color(0.70f, 0.70f, 0.74f, 1f);
             _hintStyle.alignment = TextAnchor.MiddleLeft;
+            _hintStyle.margin = new RectOffset(0, 0, 0, 0);
 
             _boxStyle = new GUIStyle(GUI.skin.box);
             _boxStyle.normal.background = _texBox;
@@ -701,6 +724,8 @@ namespace HotReload.Payload
             _buttonStyle.active.textColor = Color.white;
             _buttonStyle.alignment = TextAnchor.MiddleCenter;
             _buttonStyle.fontSize = 12;
+            _buttonStyle.padding = new RectOffset(4, 4, 2, 2);
+            _buttonStyle.margin = new RectOffset(1, 1, 0, 0);
             _buttonStyle.border = new RectOffset(1, 1, 1, 1);
 
             // guid 搜索结果行：左对齐 + 富文本（guid 后面跟灰色文件名）
